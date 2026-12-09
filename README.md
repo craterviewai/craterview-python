@@ -40,6 +40,31 @@ Each model has its own page on the site:
 [All features](https://craterview.ai/features) are on one page. What each model costs, its
 limits and its parameters are in the catalogue: `cv.models()`.
 
+## Signed results
+
+Every picture that Enhance, Denoise, Restore, Headshot or Small face enhancement returns
+records where it came from, three ways:
+
+- a Content Credential in the C2PA format, signed by CraterView.ai, stating the model that made
+  or changed the picture, when, and from what input;
+- an IPTC metadata record, written as XMP, stating how the picture was made and by which
+  system, for software that does not read C2PA;
+- an invisible watermark in the pixels, carrying the mark: the identifier the credential also
+  holds.
+
+A tool that drops a file's metadata, a screenshot among them, drops the credential and the
+record; the watermark is kept through saving again, resizing and moderate cropping.
+
+Mark Check, `cv-mark-check-v1`, reads the credential and the watermark from an image and
+answers whether CraterView.ai made or changed it, with which model and when, and whether the
+file is still exactly the one CraterView.ai signed. From a watermark alone it answers the mark,
+and `GET /v1/marks/{mark}` answers the model and the time.
+
+CraterView.ai signs with its own certificate, which is not on the C2PA Trust List, so a
+validator reports the signer as untrusted while finding the credential intact. The
+[provenance guide](https://craterview.ai/guides/provenance-and-content-credentials) says how to
+read and verify each part with standard tools.
+
 ## Quickstart
 
 ```python
