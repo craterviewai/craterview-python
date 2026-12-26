@@ -14,6 +14,7 @@ you.
 from __future__ import annotations
 
 import copy
+import io
 import re
 import secrets
 import time
@@ -218,7 +219,8 @@ class RateLimited(CraterViewError):
       calls. No other call counts.
     - The account's new keys, per hour — counted across all its keys, and only from
       `create_key`.
-    - The account's upload URLs, per minute — counted across all its keys.
+    - The account's upload URLs, per minute — counted across all its keys. `run()` waits
+      this one out and asks again; `upload()` and `upload_from_job()` raise it.
     - The account's cap on jobs queued or running at the same time, which exists so one
       caller cannot occupy the whole fleet. `usage()` reports the cap and what you
       currently hold against it.
@@ -702,6 +704,10 @@ class CraterView:
                content_type: str | None = None) -> Upload:
         """Put an image in storage and return its key.
 
+        `image` is a file's path, its bytes, or a file opened in binary mode. A web address,
+        a file opened as text, and a value that is not a file, such as a Pillow image, raise
+        `CraterViewError` before anything is sent, saying what to pass instead.
+
         Bytes go straight to object storage on a presigned URL, never through the API.
 
         The key comes back as an `Upload`: a `str` you pass to `submit()` as before, that
@@ -709,18 +715,22 @@ class CraterView:
         it — so `submit()` can tell the API what you sent and `eta_seconds` is estimated
         for your image rather than a typical one. `None` for a file the reader does not
         know, which changes nothing but the estimate.
+
+        An account's uploads are counted by the minute. Past the count this raises
+        `RateLimited` with the code `too_many_uploads`, and its `retry_after` is the seconds
+        left of the minute. `run()` waits those out and asks again.
         """
+        return self._uploaded(image, content_type, wait_for_the_minute=False)
+
+    def _uploaded(self, image: str | Path | bytes | BinaryIO, content_type: str | None, *,
+                  wait_for_the_minute: bool) -> Upload:
         # The type is what the bytes say they are, then what the file's name says, then
         # nothing: an undeclared upload is accepted and the file is identified when the job
         # runs. A type the API does not take is refused by this first request, before any
         # bytes are sent, with the list of what it does take.
-        if isinstance(image, (str, Path)):
-            path = Path(image)
-            data = path.read_bytes()
-            content_type = content_type or _sniff(data) or _guess_type(path)
-        else:
-            data = image if isinstance(image, bytes) else image.read()
-            content_type = content_type or _sniff(data) or "application/octet-stream"
+        data = _picture_bytes(image)
+        named = _guess_type(Path(image)) if isinstance(image, (str, Path)) else None
+        content_type = content_type or _sniff(data) or named or "application/octet-stream"
         # Sent, it would come back as a refusal of `content_length`, a field the caller never
         # wrote. Said here in their terms instead, before anything is requested.
         if not data:
@@ -730,14 +740,35 @@ class CraterView:
         # The length is declared and then signed into the URL, so it must be the length
         # actually sent — storage refuses any other size with a signature error. `data` is
         # bytes by this point either way, so it is measured rather than guessed.
-        slot = self._request("POST", "/v1/uploads",
-                             json={"content_type": content_type, "content_length": len(data)})
+        slot = self._slot("/v1/uploads",
+                          {"content_type": content_type, "content_length": len(data)},
+                          wait_for_the_minute=wait_for_the_minute)
         put = _sent(requests.put, slot["upload_url"], data=data,
                     headers={"Content-Type": content_type}, timeout=300)
         if put.status_code >= 400:
             raise CraterViewError(f"storage refused the upload: HTTP {put.status_code}",
                                   put.status_code)
         return Upload(slot["input_key"], megapixels=_megapixels(data))
+
+    def _slot(self, path: str, body: dict, *, wait_for_the_minute: bool) -> dict:
+        """An upload asked of the API: the answer to `POST path`.
+
+        An account's uploads are counted by the minute, and the refusal past the count says
+        how many seconds are left of the minute. `wait_for_the_minute` sleeps those seconds
+        and asks again, for as long as that refusal is the answer: on an account several
+        programs share, the next minute's uploads can be taken before this one is asked. Only
+        that refusal, by its code. Any other 429 is raised, since it names no minute to wait for.
+
+        The wait is on this request alone, which sends no bytes, so nothing is read, measured
+        or put in storage a second time.
+        """
+        while True:
+            try:
+                return self._request("POST", path, json=body)
+            except RateLimited as limited:
+                if not (wait_for_the_minute and limited.code == "too_many_uploads"):
+                    raise
+                time.sleep(limited.retry_after)
 
     def upload_from_job(self, job: "Job | str") -> Upload:
         """A finished job's result as a new upload, made in storage without downloading it:
@@ -751,11 +782,16 @@ class CraterView:
 
         `job` is a `Job` or its `id`: a job of this account's that succeeded, whose pictures
         have not been deleted. The new upload is a file of its own, deleted a day after it was
-        made as every upload is, and it counts towards the same allowance as `upload()`.
+        made as every upload is, and it counts towards the same allowance as `upload()`:
+        past it this raises `RateLimited` as `upload()` does, and `run()` waits.
         Anything that is not a job id raises `InvalidId` without a request being made.
         """
+        return self._sent_on(job, wait_for_the_minute=False)
+
+    def _sent_on(self, job: "Job | str", *, wait_for_the_minute: bool) -> Upload:
         job_id = _issued("job", job.id if isinstance(job, Job) else job, "job")
-        answer = self._request("POST", "/v1/uploads/from-job", json={"job_id": job_id})
+        answer = self._slot("/v1/uploads/from-job", {"job_id": job_id},
+                            wait_for_the_minute=wait_for_the_minute)
         # The result's size, where the job says it, declared at submit as an upload's is.
         megapixels = None
         if isinstance(job, Job) and job.output_width and job.output_height:
@@ -1006,6 +1042,12 @@ class CraterView:
         Past `timeout` the job is not given up on, only waited for: the error carries its
         `job_id`, to collect it by with `wait_for`.
 
+        **The uploads a minute are waited out.** An account's uploads are counted by the
+        minute. Where the count is spent, `run()` waits for the minute to roll over and asks
+        again, so a loop over a folder runs at the pace the account allows. That wait comes
+        before the job exists and is no part of `timeout`. `upload()` and `upload_from_job()`
+        raise `RateLimited` instead, for a caller that paces itself.
+
         **One submission, asked at most twice.** A submission that got no answer, or met a
         failure on the platform's side, may have made the job before it failed, so it is asked
         once more under one idempotency key, and the API answers with the job the first attempt
@@ -1013,7 +1055,8 @@ class CraterView:
         both times by the API's own 503, which it answers before anything is recorded, the
         error says so in its words.
         """
-        input_key = self.upload_from_job(image) if isinstance(image, Job) else self.upload(image)
+        input_key = (self._sent_on(image, wait_for_the_minute=True) if isinstance(image, Job)
+                     else self._uploaded(image, None, wait_for_the_minute=True))
         key = params.pop("idempotency_key", None) or new_idempotency_key()
 
         def submitted() -> Job:
@@ -1108,6 +1151,35 @@ def _megapixels(data: bytes) -> float | None:
         return round(width * height / 1e6, 4) or None
     except Exception:  # noqa: BLE001 - a size the client cannot read is not declared
         return None
+
+
+def _picture_bytes(image: Any) -> bytes:
+    """The bytes of a picture given as a file's path, as its bytes, or as a file opened in
+    binary mode.
+
+    Anything else is refused here, before anything is read or sent, in the caller's terms and
+    with what to pass instead. Left to fail where it was first used, a web address was a path
+    that does not exist, a file opened as text failed in its decoder, and an object that is
+    not a file had no `read`.
+    """
+    if isinstance(image, str) and image.startswith(("http://", "https://")):
+        raise CraterViewError(f"{image} is a web address, and a picture is uploaded from a "
+                              "file: download it first, then pass the file's path or its "
+                              "bytes; nothing was sent")
+    if isinstance(image, (str, Path)):
+        return Path(image).read_bytes()
+    if isinstance(image, bytes):
+        return image
+    if isinstance(image, io.TextIOBase):
+        raise CraterViewError("the image is a file opened as text: open it in binary mode, "
+                              'open(path, "rb"); nothing was sent')
+    if not callable(getattr(image, "read", None)):
+        raise CraterViewError(
+            "the image must be a file's path, its bytes or a file opened in binary mode, not "
+            f"a value of type {type(image).__name__}. A picture held in memory, such as a "
+            "Pillow image, is passed as the bytes of a file: save it into an io.BytesIO and "
+            "pass what its getvalue() returns; nothing was sent")
+    return image.read()
 
 
 def _sniff(data: bytes) -> str | None:

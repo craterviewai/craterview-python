@@ -153,7 +153,7 @@ print, a headshot, a check.
 | A photograph with a face turned into a professional headshot | `cv-headshot-v1`, Headshot | — |
 | An image screened against the content policy, unchanged | `cv-content-check-v1`, Content Check | — |
 | To know whether an image was generated rather than captured, unchanged | `cv-real-check-v2`, Real Check | An estimate, not a certificate: do not act on `uncertain` either way, and `real` means no sign was found, not that the image is untouched. A restored or enhanced photograph can read as `generated` |
-| To know whether CraterView.ai made or changed an image | `cv-mark-check-v1`, Mark Check | `not_found` is not proof: a screenshot drops the credential and heavy editing can remove the watermark |
+| To know whether CraterView.ai made or changed an image | `cv-mark-check-v1`, Mark Check | `not_found` is not proof: a screenshot drops the credential and a tight crop or heavy editing can remove the watermark |
 | A TIFF or HEIC photo as a PNG every browser shows, the picture unchanged | `cv-convert-v1`, Convert to PNG | — |
 | The plumbing proved before anything is spent — the first call, a new integration, a test suite | `echo`, Echo | No app offers it |
 

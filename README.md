@@ -53,7 +53,8 @@ records where it came from, three ways:
   holds.
 
 A tool that drops a file's metadata, a screenshot among them, drops the credential and the
-record; the watermark is kept through saving again, resizing and moderate cropping.
+record; the watermark is kept through saving again, resizing and trimming a little from the
+edges. A tighter crop can remove it.
 
 Mark Check, `cv-mark-check-v1`, reads the credential and the watermark from an image and
 answers whether CraterView.ai made or changed it, with which model and when, and whether the
@@ -113,7 +114,7 @@ credential for programs; it is not a login.
 
 ```python
 job = cv.run(
-    image,                       # path, str, bytes, or a file object
+    image,                       # a file's path, its bytes, or a file opened "rb"
     model="cv-enhance-v3",       # default
     wait=30.0,                   # seconds to hold the connection open
     timeout=600,                 # total seconds before giving up
@@ -207,7 +208,7 @@ it. `.job_id` names the job an error is about, where there is one.
 
 | Exception | Meaning |
 |---|---|
-| `RateLimited` | 429 — one of five limits, and `.code` says which: `rate_limited` (the account's request rate), `too_many_uploads`, `too_many_keys`, `too_many_jobs` or `queue_full`. `.retry_after` is seconds to wait: until the window rolls over for the two per-minute limits, until a new key can be made for the hourly one, or an interval to poll on for the other two. |
+| `RateLimited` | 429 — one of five limits, and `.code` says which: `rate_limited` (the account's request rate), `too_many_uploads`, `too_many_keys`, `too_many_jobs` or `queue_full`. `.retry_after` is seconds to wait: until the window rolls over for the two per-minute limits, until a new key can be made for the hourly one, or an interval to poll on for the other two. `run()` waits out `too_many_uploads` and asks again, so a loop over a folder runs at the pace the account allows; `upload()` and `upload_from_job()` raise it. |
 | `JobFailed` | The job ran and did not succeed. `.args[0]` says what you can do about it; `.error_code` is the half to branch on; `.job_id` is the job. |
 | `ConnectionFailed` | The request never reached the API or storage: refused, reset, or a name that would not resolve; or its answer was cut off on the way. Also a builtin `ConnectionError`. Safe to repeat with the same idempotency key. |
 | `TimedOut` | No answer within the client's `timeout`. Also a builtin `TimeoutError`. The request may have arrived, so repeat a submission with the same idempotency key, never a new one. From `run()`, which uploads afresh each time, look for the job in `jobs()` instead. |
@@ -247,6 +248,12 @@ leaves every one of them null; the fields it answers with are its `result_schema
 `cv.models()` — `credits_per_image`, and `credit_steps` where a smaller image costs less — so
 an invoice reconciles against `credits` alone. For how long a job took, subtract
 `created_at` from `finished_at` — that is the wait you had, queue included.
+
+**A picture is a file.** `upload()` and `run()` take a file's path, its bytes, or a file
+opened in binary mode. A web address, a file opened as text, and a value that is not a file,
+such as a Pillow image, raise `CraterViewError` before anything is sent, saying what to pass
+instead. An image held in memory is passed as the bytes of a file: save it into an
+`io.BytesIO` and pass what its `getvalue()` returns.
 
 **Uploads declare their size.** `upload()` and `run()` measure the bytes they are about
 to send and declare that figure; the API signs it into the presigned URL, so storage accepts
