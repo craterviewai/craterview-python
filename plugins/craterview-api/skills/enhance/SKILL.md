@@ -102,7 +102,8 @@ waiting stops: the job carries on and is charged only if it succeeds, and the er
 again starts, and bills, a second job.
 
 **The TypeScript client ships as `.ts` source, which `node` alone will not load**, type
-stripping included. Run a script with `npx tsx script.ts`, or bundle it with esbuild first. A
+stripping included. Run a script with `npx tsx script.mts`, or bundle it with esbuild first; the
+`.mts` name makes the file an ES module in any project, which a top-level `await` needs. A
 project that already compiles or bundles its TypeScript needs nothing extra.
 
 **Build against `echo` first.** It is free, takes the sizes `cv-enhance-v3` takes — `scale`,

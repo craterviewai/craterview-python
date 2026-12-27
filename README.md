@@ -379,6 +379,10 @@ CraterView(
 
 `base_url` is what you change to point at a local server.
 
+The client keeps its connections to the API open between requests, and does not send on one
+that has sat unused for 30 seconds: it opens a new one. A network that drops a quiet
+connection without telling either end therefore costs the next request no wait.
+
 ## From Claude Code
 
 This repository is also a Claude Code marketplace. Two plugins: `craterview` connects

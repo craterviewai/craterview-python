@@ -178,6 +178,63 @@ def _queued_nothing(failure: CraterViewError | None) -> bool:
     return failure is not None and failure.status == 503 and failure.trace_id is not None
 
 
+# The longest a connection kept open to the API may sit unused and still carry a request.
+# A network between the two can drop a connection that has gone quiet without telling either
+# end, and a request written to one gets no answer: it waits out the whole `timeout` and is
+# then a `TimedOut` for a request the API never saw. Half a minute is under the quiet time
+# such a network allows, and long enough that a wait polling once a second, or once every
+# ten, stays on one connection.
+_IDLE_LIMIT = 30.0
+# Read from the wall clock, which keeps counting while a machine is asleep. `time.monotonic`
+# does not on a Mac or on Linux, so a laptop closed for ten minutes would read as a few
+# seconds unused.
+_clock = time.time
+
+
+class _UsedLately:
+    """Mixed into each connection pool the transport makes: a connection handed out to carry
+    a request is one that has been used within `_IDLE_LIMIT`, or a new one.
+
+    Each connection is stamped as it is put back, and one taken out past the limit is closed
+    and a new one handed out in its place, at the point where the transport itself closes a
+    connection the other end has dropped. Kept per connection, not per client: with two open
+    and one doing the work, the other sits at the back, and a rule kept for the client as a
+    whole would hand it out whenever the client had been busy."""
+
+    def _put_conn(self, conn):
+        if conn is not None:
+            conn._craterview_unused_since = _clock()
+        super()._put_conn(conn)
+
+    def _get_conn(self, *args, **kwargs):
+        conn = super()._get_conn(*args, **kwargs)
+        unused_since = getattr(conn, "_craterview_unused_since", None)
+        if unused_since is not None and _clock() - unused_since > _IDLE_LIMIT:
+            conn.close()
+            conn = self._new_conn()
+        return conn
+
+
+class _Transport(requests.adapters.HTTPAdapter):
+    """The transport `requests` uses, with every pool it makes a `_UsedLately` one: the pools
+    it already had for each scheme, a proxy's among them, each with the rule added."""
+
+    @staticmethod
+    def _used_lately(manager):
+        manager.pool_classes_by_scheme = {
+            scheme: pool if issubclass(pool, _UsedLately)
+            else type(pool.__name__, (_UsedLately, pool), {})
+            for scheme, pool in manager.pool_classes_by_scheme.items()}
+        return manager
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self._used_lately(self.poolmanager)
+
+    def proxy_manager_for(self, *args, **kwargs):
+        return self._used_lately(super().proxy_manager_for(*args, **kwargs))
+
+
 def _sent(call, *args, **kwargs) -> requests.Response:
     """Every request this client makes, the API's and storage's, with the network's
     failures raised as this client's errors rather than the transport library's.
@@ -616,6 +673,8 @@ class CraterView:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._session = requests.Session()
+        for scheme in ("https://", "http://"):
+            self._session.mount(scheme, _Transport())
         if api_key:
             self._session.headers["Authorization"] = f"Bearer {api_key}"
         self._session.headers["User-Agent"] = f"craterview-python/{__version__}"

@@ -1,6 +1,6 @@
 [project]
 name = "craterview"
-version = "0.5.7"
+version = "0.5.8"
 description = "Python client for the CraterView.ai API: AI photo upscaling, denoising, restoration, headshots and AI image detection"
 readme = "README.md"
 license = "Apache-2.0"
@@ -9,13 +9,21 @@ authors = [{name = "CraterView Vision Technologies Inc", email = "support@crater
 requires-python = ">=3.9"
 # A floor, not a pin: it says what this client needs, not what it was last built against.
 # Raising it makes every consumer upgrade, so it moves when the code needs something newer.
-# `.python-version` beside this file is 3.9 — the oldest interpreter the package claims, so a
-# proposed change is checked against the whole supported range rather than the newest.
+# 3.9 is the `python3` a Mac comes with. `.python-version` beside this file is 3.10, the
+# oldest interpreter the dependency updater resolves for, one above the oldest claimed here.
 # Pillow and pi-heif read an image's dimensions from its header before it is uploaded — no
 # decoding — so the API can estimate a wait for the image you sent rather than a typical one.
 # pi-heif rather than pillow-heif: it is the same reader without an encoder this client would
 # never use, and it is what lets an iPhone still declare its size.
-dependencies = ["requests>=2.31", "pillow>=10.0", "pi-heif>=0.16"]
+# pi-heif twice, by interpreter. From 1.2 it publishes no build for Python 3.9 while still
+# naming 3.9 as supported, so pip there takes the newest source and fails to compile it. The
+# releases under 1.2 have a 3.9 build, and are the ones asked for on 3.9.
+dependencies = [
+    "requests>=2.31",
+    "pillow>=10.0",
+    "pi-heif>=0.16; python_version >= '3.10'",
+    "pi-heif>=0.16,<1.2; python_version < '3.10'",
+]
 keywords = ["upscaling", "super-resolution", "image-restoration", "api-client", "image-upscaler",
             "photo-enhancer", "denoising", "photo-restoration", "headshot", "ai-image-detector",
             "content-moderation"]
